@@ -169,7 +169,7 @@
 const EXPORT_FORMAT = "zeiterfassung-handy";
 const EINRICHTUNG_FORMAT = "zeiterfassung-einrichtung";
 const FORMAT_VERSION = 1;
-const APP_VERSION = "5";  // gleich halten mit APP_VERSION in service-worker.js
+const APP_VERSION = "6";  // gleich halten mit APP_VERSION in service-worker.js
 const WOCHENTAGE = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
 const MAX_STUNDEN_TAG = 16;  // wie pruefe_plausibilitaet() im Büro-Programm
 
@@ -472,7 +472,12 @@ async function senden(liste) {
   const daten = liste.map((e) => isoWoche(e.date));
   const kws = [...new Set(daten.map((w) => w.kw))];
   const kwText = kws.length === 1 ? `KW${String(kws[0]).padStart(2, "0")}` : `KW${Math.min(...kws)}-${Math.max(...kws)}`;
-  const name = `Zeiten_${dateiName(einrichtung.mitarbeiter_name) || "Mitarbeiter"}_${daten[0].jahr}_${kwText}.zezeit`;
+  // Chrome auf Android teilt nur bestimmte Dateitypen (Bilder, PDF, .txt …) und lehnt
+  // .zezeit mit "Permission denied" ab. Dort deshalb als .txt verschicken – der Inhalt
+  // ist derselbe JSON-Text, die Desktop-App liest beide Endungen.
+  const istAndroid = /Android/i.test(navigator.userAgent);
+  const endung = istAndroid ? "txt" : "zezeit";
+  const name = `Zeiten_${dateiName(einrichtung.mitarbeiter_name) || "Mitarbeiter"}_${daten[0].jahr}_${kwText}.${endung}`;
   const inhalt = {
     format: EXPORT_FORMAT, version: FORMAT_VERSION,
     mitarbeiter_id: einrichtung.mitarbeiter_id, mitarbeiter_name: einrichtung.mitarbeiter_name,
@@ -480,7 +485,8 @@ async function senden(liste) {
     eintraege: liste.map(({ id, date, kommission, ort, info, abfahrt, ankunft, stunden, geaendert_am }) =>
       ({ id, date, kommission, ort, info, abfahrt, ankunft, stunden, geaendert_am })),
   };
-  const datei = new File([JSON.stringify(inhalt, null, 1)], name, { type: "application/json" });
+  const datei = new File([JSON.stringify(inhalt, null, 1)], name,
+                         { type: istAndroid ? "text/plain" : "application/json" });
   const betreff = `Zeiten ${einrichtung.mitarbeiter_name} ${kwText}`;
   const mailText = `${betreff} – ${liste.length} Eintr${liste.length === 1 ? "ag" : "äge"}`;
   const zeitpunkt = new Date().toISOString();
@@ -493,15 +499,21 @@ async function senden(liste) {
     navigator.clipboard.writeText(einrichtung.buero_email).catch(() => {});
   }
 
-  if (navigator.canShare && navigator.canShare({ files: [datei] })) {
+  let herunterladen = !(navigator.canShare && navigator.canShare({ files: [datei] }));
+  if (!herunterladen) {
     try {
       await navigator.share({ files: [datei], title: betreff, text: mailText });
     } catch (err) {
       if (err.name === "AbortError") { toast("Nicht gesendet."); return; }
-      alert("Teilen hat nicht geklappt: " + err.message);
-      return;
+      if (err.name !== "NotAllowedError") {
+        alert("Teilen hat nicht geklappt: " + err.message);
+        return;
+      }
+      // Browser verweigert das Teilen der Datei → Ersatzweg Download
+      herunterladen = true;
     }
-  } else {
+  }
+  if (herunterladen) {
     // Ersatzweg (z. B. am PC-Browser): Datei herunterladen, dann selbst an eine Mail hängen
     const url = URL.createObjectURL(datei);
     const a = document.createElement("a");
