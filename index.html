@@ -164,12 +164,26 @@
   </div>
 </dialog>
 
+<!-- Nach dem Senden: wurde die Mail abgeschickt? (eigenes Fenster statt confirm(),
+     weil Chrome auf Android confirm() überspringt, solange die Mail-App vorne ist) -->
+<dialog id="dlgGesendet">
+  <div class="inhalt">
+    <h2>Mail abgeschickt?</h2>
+    <p id="gesendetFrage"></p>
+    <p class="klein">„Ja“ markiert die Einträge als gesendet. „Nein“ lässt sie offen, dann einfach noch einmal senden.</p>
+    <div class="knoepfe">
+      <button type="button" class="zweit" id="btnGesendetNein">Nein</button>
+      <button type="button" class="primaer" id="btnGesendetJa">Ja, abgeschickt</button>
+    </div>
+  </div>
+</dialog>
+
 <script>
 "use strict";
 const EXPORT_FORMAT = "zeiterfassung-handy";
 const EINRICHTUNG_FORMAT = "zeiterfassung-einrichtung";
 const FORMAT_VERSION = 1;
-const APP_VERSION = "6";  // gleich halten mit APP_VERSION in service-worker.js
+const APP_VERSION = "7";  // gleich halten mit APP_VERSION in service-worker.js
 const WOCHENTAGE = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
 const MAX_STUNDEN_TAG = 16;  // wie pruefe_plausibilitaet() im Büro-Programm
 
@@ -266,6 +280,9 @@ async function laden() {
   einrichtung = await metaHolen("einrichtung");
   eintraege = (await alleEintraege()) || [];
   anzeigen();
+  // Offene Frage "Mail abgeschickt?" auch nach einem Neuladen der Seite wieder zeigen
+  const sendung = await metaHolen("sendung_offen");
+  if (sendung && sendung.ids && sendung.ids.length) frageGesendet(sendung);
 }
 
 function anzeigen() {
@@ -523,13 +540,38 @@ async function senden(liste) {
     alert(`Die Datei „${name}“ wurde heruntergeladen. Bitte als Anhang per Mail ans Büro schicken` +
           (einrichtung.buero_email ? ` (${einrichtung.buero_email}).` : "."));
   }
-  if (confirm(`Wurde die Mail mit ${liste.length} Eintr${liste.length === 1 ? "ag" : "ägen"} abgeschickt?\n\n` +
-              `„OK“ markiert die Einträge als gesendet.`)) {
-    await alsGesendetMarkieren(liste.map((e) => e.id), zeitpunkt);
-    await laden();
-    toast("Als gesendet markiert.");
-  }
+  // Nicht confirm(): Chrome auf Android beantwortet das sofort mit "Abbrechen", wenn die
+  // Seite gerade im Hintergrund ist (Mail-App vorne). Die Frage wird gespeichert und als
+  // eigenes Fenster gezeigt, das stehen bleibt, bis man antwortet – auch nach Neuladen.
+  const sendung = { ids: liste.map((e) => e.id), zeitpunkt, anzahl: liste.length };
+  await metaSetzen("sendung_offen", sendung);
+  frageGesendet(sendung);
 }
+
+function frageGesendet(sendung) {
+  const dlg = $("dlgGesendet");
+  dlg.dataset.sendung = JSON.stringify(sendung);
+  $("gesendetFrage").textContent =
+    `Wurde die Mail mit ${sendung.anzahl} Eintr${sendung.anzahl === 1 ? "ag" : "ägen"} ans Büro abgeschickt?`;
+  if (!dlg.open) dlg.showModal();
+}
+async function gesendetBeantworten(ja) {
+  const dlg = $("dlgGesendet");
+  const sendung = JSON.parse(dlg.dataset.sendung || "null");
+  dlg.close();
+  await metaSetzen("sendung_offen", null);
+  if (ja && sendung) {
+    await alsGesendetMarkieren(sendung.ids, sendung.zeitpunkt);
+    toast("Als gesendet markiert.");
+  } else {
+    toast("Einträge bleiben offen.");
+  }
+  await laden();
+}
+$("btnGesendetJa").addEventListener("click", () => gesendetBeantworten(true));
+$("btnGesendetNein").addEventListener("click", () => gesendetBeantworten(false));
+// Zurück-Taste (Android) soll das Fenster nicht ohne Antwort schließen
+$("dlgGesendet").addEventListener("cancel", (e) => e.preventDefault());
 $("btnSenden").addEventListener("click", () => senden(eintraege.filter((e) => !e.gesendet_am)));
 
 // ---------- Einstellungen ------------------------------------------------
@@ -554,6 +596,7 @@ if ("serviceWorker" in navigator && location.protocol !== "file:") {
     if (!hatteSteuerung || neuGeladen) return;
     const neuLaden = () => { if (!neuGeladen) { neuGeladen = true; location.reload(); } };
     if ($("dlgEintrag").open) $("dlgEintrag").addEventListener("close", neuLaden, { once: true });
+    else if ($("dlgGesendet").open) $("dlgGesendet").addEventListener("close", neuLaden, { once: true });
     else neuLaden();
   });
   navigator.serviceWorker.register("service-worker.js", { updateViaCache: "none" })
